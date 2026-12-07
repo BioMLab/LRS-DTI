@@ -3,7 +3,7 @@
 ## 1. File Directory
 
 ```text
-git_code/
+LRS-DTI/
 ├── README.md
 ├── requirements.txt
 ├── data/
@@ -18,7 +18,9 @@ git_code/
     └── build_subgraphs.py
 ```
 
-`data/` contains the datasets and fold files. `train.py` is the training script. `build_subgraphs.py` is the subgraph extraction script.
+`data/` contains the datasets and fold files. `train.py` is the standalone training script. `build_subgraphs.py` is the subgraph extraction script.
+
+During training, both the real-subgraph branch and the virtual-subgraph branch are jointly optimized with unified hyperparameters across all settings (`normal`, `drug_cold`, and `protein_cold`). At inference time, the shared fusion head uses the real subgraph representation when available (`normal`) and seamlessly falls back to the virtual subgraph representation when external relational priors are absent (`drug_cold` and `protein_cold`).
 
 ## 2. Subgraph Extraction
 
@@ -40,4 +42,4 @@ Prepare `data/` and the matching subgraphs, then run:
 python .\LRS-DTI\train.py --dataset_name "luo's dataset" --setting normal --ratio 1:1
 ```
 
-The three arguments are the same. Training runs five-fold evaluation. Required packages are listed in `requirements.txt`.
+The three arguments are the same. Training runs five-fold evaluation with unified hyperparameters across all settings. Required packages are listed in `requirements.txt`.

@@ -1,4 +1,3 @@
-
 import argparse
 import csv
 import json
@@ -9,6 +8,8 @@ import warnings
 from collections import deque
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
+
+os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
 
 import numpy as np
 import torch
@@ -27,20 +28,18 @@ from torch.utils.data import DataLoader, Dataset
 from torch_geometric.data import Batch, HeteroData
 from torch_geometric.loader import DataLoader as PyGDataLoader
 
-from Dataset import DrugDataset, FixedRatioBatchSampler, TargetDataset
-
-
 CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_ROOT = os.path.dirname(CURRENT_DIR)
 if CURRENT_DIR not in sys.path:
     sys.path.insert(0, CURRENT_DIR)
 
+from Dataset import DrugDataset, FixedRatioBatchSampler, TargetDataset
 from Model import NetModel, SUBGRAPH_EDGE_TYPES, SUBGRAPH_NODE_TYPES
 
 warnings.filterwarnings("ignore")
 
 
-NODE_TYPES = ["drug", "disease", "side_effect", "target"]
+NODE_TYPES = list(SUBGRAPH_NODE_TYPES)
 TYPE_TO_INDEX = {name: idx for idx, name in enumerate(NODE_TYPES)}
 
 
@@ -205,7 +204,6 @@ def safe_torch_load(path: str):
 
 
 class NodeSetGlobalFeatureBuilder:
-
     def __init__(self, data_dir: str, train_pos_pairs: torch.Tensor, use_train_dti_edges: bool = True):
         self.use_train_dti_edges = bool(use_train_dti_edges)
         self.drug_disease = load_binary_matrix(os.path.join(data_dir, "mat_drug_disease.txt"))
@@ -322,8 +320,11 @@ class NodeSetGlobalFeatureBuilder:
         degree = np.zeros_like(counts, dtype=np.float32)
         for type_name, type_slice in slices.items():
             type_idx = TYPE_TO_INDEX[type_name]
-            degree[type_slice] = np.log1p(counts[type_slice]) / np.log1p(scales[type_idx]).reshape(1, -1)
+            degree[type_slice] = (
+                np.log1p(counts[type_slice]) / np.log1p(scales[type_idx]).reshape(1, -1)
+            )
         return np.clip(degree, 0.0, 1.0).astype(np.float32, copy=False)
+
     def global_id(self, node_type: str, local_id: int) -> int:
         return int(self.offsets[node_type] + int(local_id))
 
@@ -426,7 +427,9 @@ class NodeSetGlobalFeatureBuilder:
             role[4] = float(self.drug_se[drug_id, local_id])
         return role
 
-    def _node_store(self, data: HeteroData, node_type: str, gids: List[int], drug_id: int, target_id: int) -> List[int]:
+    def _node_store(
+        self, data: HeteroData, node_type: str, gids: List[int], drug_id: int, target_id: int
+    ) -> List[int]:
         local_ids = [self.decode_gid(gid)[1] for gid in gids]
         store = data[node_type]
         store.num_nodes = len(gids)
@@ -448,23 +451,34 @@ class NodeSetGlobalFeatureBuilder:
             dtype=torch.float32,
         )
 
-        relation_degree = self.global_relation_degree[gids].copy() if gids else np.empty((0, 6), dtype=np.float32)
+        relation_degree = (
+            self.global_relation_degree[gids].copy()
+            if gids
+            else np.empty((0, 6), dtype=np.float32)
+        )
         if bool(self.train_dti[drug_id, target_id]) and relation_degree.size:
             for row_idx, local_id in enumerate(local_ids):
-                if (node_type == "drug" and local_id == drug_id) or (node_type == "target" and local_id == target_id):
-                    raw_degree = self.drug_train_deg[drug_id] if node_type == "drug" else self.target_train_deg[target_id]
-                    relation_degree[row_idx, 5] = self._degree_norm(max(float(raw_degree) - 1.0, 0.0), self.max_values["train_dti"])
+                if (node_type == "drug" and local_id == drug_id) or (
+                    node_type == "target" and local_id == target_id
+                ):
+                    raw_degree = (
+                        self.drug_train_deg[drug_id]
+                        if node_type == "drug"
+                        else self.target_train_deg[target_id]
+                    )
+                    relation_degree[row_idx, 5] = self._degree_norm(
+                        max(float(raw_degree) - 1.0, 0.0), self.max_values["train_dti"]
+                    )
         store.global_relation_degree = torch.tensor(relation_degree, dtype=torch.float32)
         return local_ids
 
-    def _assign_shortest_path_positions(self, data: HeteroData, type_gids: Dict[str, List[int]], drug_id: int, target_id: int) -> None:
-        gid_to_node: Dict[int, Tuple[str, int]] = {}
+    def _assign_shortest_path_positions(
+        self, data: HeteroData, type_gids: Dict[str, List[int]], drug_id: int, target_id: int
+    ) -> None:
         adjacency: Dict[int, List[int]] = {}
-        for node_type, gids in type_gids.items():
-            for pos, gid_value in enumerate(gids):
-                gid_int = int(gid_value)
-                gid_to_node[gid_int] = (node_type, pos)
-                adjacency[gid_int] = []
+        for _, gids in type_gids.items():
+            for gid_value in gids:
+                adjacency[int(gid_value)] = []
 
         for edge_type in SUBGRAPH_EDGE_TYPES:
             src_type, _, dst_type = edge_type
@@ -562,7 +576,9 @@ class NodeSetGlobalFeatureBuilder:
         return data
 
 
-def load_node_set_manifest(manifest_path: str, subgraph_dir: str) -> Dict[Tuple[int, int, int], Dict[str, str]]:
+def load_node_set_manifest(
+    manifest_path: str, subgraph_dir: str
+) -> Dict[Tuple[int, int, int], Dict[str, str]]:
     with open(manifest_path, "r", encoding="utf-8", newline="") as f:
         rows = list(csv.DictReader(f))
     mapping: Dict[Tuple[int, int, int], Dict[str, str]] = {}
@@ -576,18 +592,17 @@ def load_node_set_manifest(manifest_path: str, subgraph_dir: str) -> Dict[Tuple[
     return mapping
 
 
-class NodeSetNodeSetDataset(Dataset):
+class PairSubgraphDataset(Dataset):
     def __init__(
         self,
         pairs: torch.Tensor,
         labels: torch.Tensor,
-        graphs: List[HeteroData],
+        graphs: Optional[List[HeteroData]] = None,
     ):
-        if len(pairs) != len(labels) or len(pairs) != len(graphs):
-            raise ValueError(
-                f"Mismatched dataset lengths: pairs={len(pairs)}, "
-                f"labels={len(labels)}, graphs={len(graphs)}"
-            )
+        if len(pairs) != len(labels):
+            raise ValueError(f"Mismatched dataset lengths: pairs={len(pairs)}, labels={len(labels)}")
+        if graphs is not None and len(pairs) != len(graphs):
+            raise ValueError(f"Mismatched dataset lengths: pairs={len(pairs)}, graphs={len(graphs)}")
         self.pairs = pairs
         self.labels = labels
         self.graphs = graphs
@@ -596,13 +611,16 @@ class NodeSetNodeSetDataset(Dataset):
         return len(self.pairs)
 
     def __getitem__(self, idx):
-        return self.pairs[idx], self.labels[idx], self.graphs[idx]
+        graph = self.graphs[idx] if self.graphs is not None else None
+        return self.pairs[idx], self.labels[idx], graph
 
 
-class NodeSetNodeSetCollator:
+class PairSubgraphCollator:
     def __call__(self, batch):
         batch_pairs = torch.stack([item[0] for item in batch], dim=0)
         batch_labels = torch.stack([item[1] for item in batch], dim=0)
+        if batch[0][2] is None:
+            return batch_pairs, batch_labels, None
         graph_list = [item[2] for item in batch]
         return batch_pairs, batch_labels, Batch.from_data_list(graph_list)
 
@@ -612,13 +630,11 @@ def prebuild_node_set_subgraphs(
     sample_refs: List[Dict[str, str]],
     feature_builder: NodeSetGlobalFeatureBuilder,
     cache_shards: bool,
-    split_name: str,
 ) -> List[HeteroData]:
-    total = len(sample_refs)
     shard_cache: Dict[str, Dict[str, Any]] = {}
     graphs: List[HeteroData] = []
 
-    for idx, (pair, sample_ref) in enumerate(zip(pairs.tolist(), sample_refs), start=1):
+    for pair, sample_ref in zip(pairs.tolist(), sample_refs):
         shard_path = sample_ref["shard_path"]
         if cache_shards and shard_path in shard_cache:
             shard = shard_cache[shard_path]
@@ -639,6 +655,7 @@ def prebuild_node_set_subgraphs(
     shard_cache.clear()
     return graphs
 
+
 @dataclass
 class TrainConfig:
     data_dir: str
@@ -652,15 +669,23 @@ class TrainConfig:
     lr: float = 2e-4
     weight_decay: float = 3e-7
     batch_size: int = 64
-    epochs: int = 800
+    epochs: int = 300
     patience: int = 40
     num_workers: int = 0
     device: str = "cuda:0"
     hidden_dim: int = 128
-    dropout: float = 0.2
+    dropout: float = 0.20
+    drug_layers: int = 3
+    protein_kernels: Tuple[int, ...] = (3, 5, 9)
+    interaction_heads: int = 4
     torch_num_threads: Optional[int] = 2
-    pair_aux_weight: float = 0.0
-    subgraph_aux_weight: float = 0.2
+    real_weight: float = 1.0
+    virtual_weight: float = 0.5
+    pair_aux_weight: float = 0.15
+    subgraph_aux_weight: float = 0.20
+    feat_distill_weight: float = 0.25
+    kd_weight: float = 0.30
+    kd_temp: float = 2.0
     cache_shards: bool = True
 
 
@@ -673,13 +698,17 @@ class FoldTrainer:
     @staticmethod
     def resolve_device(device_name: str = "cuda:0") -> torch.device:
         if torch.cuda.is_available():
-            return torch.device("cuda:0")
+            return torch.device(device_name if device_name.startswith("cuda") else "cuda:0")
         return torch.device("cpu")
 
     def build_model(self):
         return NetModel(
             hidden_dim=self.cfg.hidden_dim,
             dropout=self.cfg.dropout,
+            drug_layers=self.cfg.drug_layers,
+            protein_kernels=self.cfg.protein_kernels,
+            interaction_heads=self.cfg.interaction_heads,
+            kd_temp=self.cfg.kd_temp,
         ).to(self.device)
 
     def make_loader_kwargs(self) -> Dict[str, Any]:
@@ -692,26 +721,41 @@ class FoldTrainer:
             kwargs["prefetch_factor"] = 2
         return kwargs
 
-    def compute_loss(self, outputs: Dict[str, torch.Tensor], labels: torch.Tensor, criterion: nn.Module):
-        main_loss = criterion(outputs["main_logits"], labels)
+    def compute_loss(
+        self, outputs: Dict[str, torch.Tensor], labels: torch.Tensor, criterion: nn.Module
+    ):
+        real_loss = criterion(outputs["teacher_logits"], labels)
+        virtual_loss = criterion(outputs["student_logits"], labels)
         pair_loss = criterion(outputs["pair_logits"], labels)
-        subgraph_loss = criterion(outputs["subgraph_logits"], labels)
+
+        has_evid = outputs["has_subgraph_evidence"]
+        if has_evid.any():
+            subgraph_loss = criterion(outputs["subgraph_logits"][has_evid], labels[has_evid])
+        else:
+            subgraph_loss = virtual_loss * 0.0
+
+        feat_loss = outputs["feat_distill_loss"]
+        kd_loss = outputs["kd_loss"]
+
         total_loss = (
-            main_loss
+            self.cfg.real_weight * real_loss
+            + self.cfg.virtual_weight * virtual_loss
             + self.cfg.pair_aux_weight * pair_loss
             + self.cfg.subgraph_aux_weight * subgraph_loss
+            + self.cfg.feat_distill_weight * feat_loss
+            + self.cfg.kd_weight * kd_loss
         )
-        return total_loss, main_loss, pair_loss, subgraph_loss
+        return total_loss, real_loss, virtual_loss, pair_loss, subgraph_loss, feat_loss, kd_loss
 
     def build_loader(
         self,
         pairs: torch.Tensor,
         labels: torch.Tensor,
-        graphs: List[HeteroData],
+        graphs: Optional[List[HeteroData]],
         train: bool,
     ) -> DataLoader:
-        dataset = NodeSetNodeSetDataset(pairs, labels, graphs)
-        collator = NodeSetNodeSetCollator()
+        dataset = PairSubgraphDataset(pairs, labels, graphs)
+        collator = PairSubgraphCollator()
         loader_kwargs = self.make_loader_kwargs()
 
         if train:
@@ -743,73 +787,83 @@ class FoldTrainer:
 
         all_logits = []
         all_labels = []
-        all_scale_weights = []
-        all_scale_alpha = []
-        all_residual_gate = []
-        all_residual_alpha = []
         total_loss = 0.0
-        total_main_loss = 0.0
+        total_real_loss = 0.0
+        total_virtual_loss = 0.0
         total_pair_loss = 0.0
         total_subgraph_loss = 0.0
+        total_feat_loss = 0.0
+        total_kd_loss = 0.0
         total_steps = 0
 
         for batch_pairs, batch_labels, batch_subgraphs in loader:
             non_blocking = self.device.type == "cuda"
             batch_pairs = batch_pairs.to(self.device, non_blocking=non_blocking)
             batch_labels = batch_labels.to(self.device, non_blocking=non_blocking)
-            batch_subgraphs = batch_subgraphs.to(self.device, non_blocking=non_blocking)
+            if batch_subgraphs is not None:
+                batch_subgraphs = batch_subgraphs.to(self.device, non_blocking=non_blocking)
 
             if is_train:
                 optimizer.zero_grad()
 
             with torch.set_grad_enabled(is_train):
+                # Warm-start passes available real subgraphs; cold-start passes None (virtual fallback)
                 outputs = model(
                     self.drugs,
                     self.targets,
                     batch_pairs,
-                    batch_subgraphs,
-                )
-                loss, main_loss, pair_loss, subgraph_loss = self.compute_loss(
-                    outputs, batch_labels, criterion
+                    subgraphs=batch_subgraphs,
+                    labels=batch_labels if is_train else None,
                 )
                 if is_train:
+                    (
+                        loss,
+                        real_loss,
+                        virtual_loss,
+                        pair_loss,
+                        subgraph_loss,
+                        feat_loss,
+                        kd_loss,
+                    ) = self.compute_loss(outputs, batch_labels, criterion)
                     loss.backward()
                     optimizer.step()
+                else:
+                    main_loss = criterion(outputs["main_logits"], batch_labels)
+                    pair_loss = criterion(outputs["pair_logits"], batch_labels)
+                    if batch_subgraphs is not None:
+                        real_loss = main_loss
+                        virtual_loss = criterion(outputs["student_logits"], batch_labels)
+                        subgraph_loss = criterion(outputs["subgraph_logits"], batch_labels)
+                    else:
+                        real_loss = main_loss * 0.0
+                        virtual_loss = main_loss
+                        subgraph_loss = main_loss * 0.0
+                    feat_loss = main_loss * 0.0
+                    kd_loss = main_loss * 0.0
+                    loss = main_loss
 
             total_loss += loss.item()
-            total_main_loss += main_loss.item()
+            total_real_loss += real_loss.item()
+            total_virtual_loss += virtual_loss.item()
             total_pair_loss += pair_loss.item()
             total_subgraph_loss += subgraph_loss.item()
+            total_feat_loss += feat_loss.item()
+            total_kd_loss += kd_loss.item()
             total_steps += 1
             all_logits.append(outputs["main_logits"].detach().float())
             all_labels.append(batch_labels.detach())
-            all_scale_weights.append(outputs["target_scale_weights"].detach().float())
-            all_scale_alpha.append(outputs["target_scale_alpha"].detach().float().view(1))
-            all_residual_gate.append(outputs["residual_gate"].detach().float())
-            all_residual_alpha.append(outputs["residual_alpha"].detach().float().view(1))
 
         logits = torch.cat(all_logits, dim=0)
         labels = torch.cat(all_labels, dim=0)
         metrics = calculate_metrics(labels, logits)
-        metrics["MainLoss"] = total_main_loss / max(total_steps, 1)
-        metrics["PairLoss"] = total_pair_loss / max(total_steps, 1)
-        metrics["SubgraphLoss"] = total_subgraph_loss / max(total_steps, 1)
-        scale_weights = torch.cat(all_scale_weights, dim=0)
-        metrics["ScaleK3"] = float(scale_weights[:, 0].mean())
-        metrics["ScaleK5"] = float(scale_weights[:, 1].mean())
-        metrics["ScaleK9"] = float(scale_weights[:, 2].mean())
-        metrics["ScaleEntropy"] = float(
-            -(scale_weights * scale_weights.clamp_min(1e-8).log()).sum(dim=1).mean()
-        )
-        metrics["ScaleMaxWeight"] = float(scale_weights.max(dim=1).values.mean())
-        metrics["ScaleResidualAlpha"] = float(torch.cat(all_scale_alpha).mean())
-        residual_gate = torch.cat(all_residual_gate, dim=0)
-        residual_alpha = torch.cat(all_residual_alpha).mean()
-        metrics["ResidualGateMean"] = float(residual_gate.mean())
-        metrics["ResidualGateStd"] = float(residual_gate.std(unbiased=False))
-        metrics["ResidualAlpha"] = float(residual_alpha)
-        metrics["ResidualEffectiveMean"] = float(residual_gate.mean() * residual_alpha)
-        return total_loss / max(total_steps, 1), metrics
+        denom = max(total_steps, 1)
+        metrics["RealLoss"] = total_real_loss / denom
+        metrics["VirtualLoss"] = total_virtual_loss / denom
+        metrics["PairLoss"] = total_pair_loss / denom
+        metrics["SubgraphLoss"] = total_subgraph_loss / denom
+        metrics["FeatDistillLoss"] = total_feat_loss / denom
+        metrics["KDLoss"] = total_kd_loss / denom
+        return total_loss / denom, metrics
 
     def resolve_sample_refs(
         self,
@@ -827,7 +881,9 @@ class FoldTrainer:
             else:
                 refs.append(ref)
         if missing:
-            raise KeyError(f"Cannot find {len(missing)} subgraph node-set samples; first={missing[0]}")
+            raise KeyError(
+                f"Cannot find {len(missing)} subgraph node-set samples; first={missing[0]}"
+            )
         return refs
 
     def use_train_dti_edges(self) -> bool:
@@ -840,7 +896,7 @@ class FoldTrainer:
         )
         return os.path.join(CURRENT_DIR, "weights", filename)
 
-    def save_checkpoint(self, path: str, model: nn.Module, fold_id: int) -> None:
+    def save_checkpoint(self, path: str, model: nn.Module) -> None:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         state_dict = {key: value.detach().cpu() for key, value in model.state_dict().items()}
         torch.save(state_dict, path)
@@ -869,45 +925,47 @@ class FoldTrainer:
             ],
             dim=0,
         )
+
         manifest_path = os.path.join(self.cfg.subgraph_dir, f"fold_{fold_id}_pairs.csv")
         if not os.path.exists(manifest_path):
             raise FileNotFoundError(f"Missing subgraph manifest: {manifest_path}")
         manifest_map = load_node_set_manifest(manifest_path, self.cfg.subgraph_dir)
         train_refs = self.resolve_sample_refs(train_pairs, train_labels, manifest_map)
-        valid_refs = self.resolve_sample_refs(valid_pairs, valid_labels, manifest_map)
 
-        use_train_dti_edges = self.use_train_dti_edges()
         feature_builder = NodeSetGlobalFeatureBuilder(
             self.cfg.data_dir,
             fold_data["train_pos"],
-            use_train_dti_edges=use_train_dti_edges,
+            use_train_dti_edges=self.use_train_dti_edges(),
         )
         train_graphs = prebuild_node_set_subgraphs(
             train_pairs,
             train_refs,
             feature_builder,
             cache_shards=self.cfg.cache_shards,
-            split_name=f"fold{fold_id}_train",
         )
-        valid_graphs = prebuild_node_set_subgraphs(
-            valid_pairs,
-            valid_refs,
-            feature_builder,
-            cache_shards=self.cfg.cache_shards,
-            split_name=f"fold{fold_id}_valid",
-        )
+
         train_loader = self.build_loader(train_pairs, train_labels, train_graphs, train=True)
+        # Warm-start (normal) provides available validation subgraphs; cold-start omits them (None)
+        if self.cfg.setting == "normal":
+            valid_refs = self.resolve_sample_refs(valid_pairs, valid_labels, manifest_map)
+            valid_graphs = prebuild_node_set_subgraphs(
+                valid_pairs,
+                valid_refs,
+                feature_builder,
+                cache_shards=self.cfg.cache_shards,
+            )
+        else:
+            valid_graphs = None
         valid_loader = self.build_loader(valid_pairs, valid_labels, valid_graphs, train=False)
 
         model = self.build_model()
-
         optimizer = torch.optim.AdamW(
             model.parameters(), lr=self.cfg.lr, weight_decay=self.cfg.weight_decay
         )
         criterion = nn.CrossEntropyLoss()
+
         best_metrics: Optional[Dict[str, float]] = None
         best_score = -1.0
-        best_epoch = 0
         patience_count = 0
         checkpoint_path = self.checkpoint_path(fold_id)
 
@@ -917,15 +975,15 @@ class FoldTrainer:
             monitor_score = valid_metrics["AUC"]
             print(
                 f"[Fold {fold_id + 1}] Epoch {epoch:03d} | "
-                f"Train Loss={train_loss:.5f} | Valid Loss={valid_loss:.5f}",
+                f"Train Loss={train_loss:.5f} | Valid Loss={valid_loss:.5f} | "
+                f"Valid AUC={valid_metrics['AUC']:.4f} | Valid AUPR={valid_metrics['AUPR']:.4f}",
                 flush=True,
             )
             if monitor_score > best_score:
                 best_score = monitor_score
                 best_metrics = valid_metrics
-                best_epoch = epoch
                 patience_count = 0
-                self.save_checkpoint(checkpoint_path, model, fold_id)
+                self.save_checkpoint(checkpoint_path, model)
             else:
                 patience_count += 1
             if patience_count >= self.cfg.patience:
@@ -940,13 +998,6 @@ class FoldTrainer:
                 "F1": 0.0,
                 "AUC": 0.0,
                 "AUPR": 0.0,
-                "MainLoss": 0.0,
-                "PairLoss": 0.0,
-                "SubgraphLoss": 0.0,
-                "ResidualGateMean": 0.0,
-                "ResidualGateStd": 0.0,
-                "ResidualAlpha": 0.0,
-                "ResidualEffectiveMean": 0.0,
             }
         return best_metrics
 
@@ -969,7 +1020,7 @@ class FoldTrainer:
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Train the drug-target interaction model")
+    parser = argparse.ArgumentParser(description="Train the LRS-DTI model")
     parser.add_argument(
         "--dataset_name",
         type=str,
@@ -1031,15 +1082,10 @@ if __name__ == "__main__":
     print(f"[Run] subgraph_dir={subgraph_dir}", flush=True)
     print(
         f"[Config] device={cfg.device} epochs={cfg.epochs} batch_size={cfg.batch_size} "
-        f"patience={cfg.patience} lr={cfg.lr:.8g}",
+        f"patience={cfg.patience} lr={cfg.lr:.8g} weight_decay={cfg.weight_decay:.8g} "
+        f"dropout={cfg.dropout:.2f} real_w={cfg.real_weight} virtual_w={cfg.virtual_weight} "
+        f"pair_aux_w={cfg.pair_aux_weight} sub_aux_w={cfg.subgraph_aux_weight} "
+        f"feat_w={cfg.feat_distill_weight} kd_w={cfg.kd_weight} kd_temp={cfg.kd_temp}",
         flush=True,
     )
     FoldTrainer(cfg).run()
-
-
-
-
-
-
-
-
